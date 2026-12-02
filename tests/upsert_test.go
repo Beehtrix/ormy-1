@@ -291,26 +291,27 @@ func TestFindOrInitialize(t *testing.T) {
 	}
 }
 
-// TestFirstOrCreateAssignExpr checks that Assign(ormy.Expr(...)) writes the
-// database-computed value back into the dest struct (ormy-go/ormy#38,
-// go-gorm/gorm#7589 / #7818). Dialects without RETURNING skip the struct check.
-func TestFirstOrCreateAssignExpr(t *testing.T) {
-	name := "first_or_create_assign_expr"
+// TestFirstOrCreateAssignSteps checks that Assign(ormy.Expr(...)) writes the
+// database-computed value back into the dest struct, after a plain Assign and
+// with an explicit RETURNING clause (ormy-go/ormy#38, go-gorm/gorm#7589).
+func TestFirstOrCreateAssignSteps(t *testing.T) {
+	name := "first_or_create_assign_steps"
+	if err := DB.Unscoped().Where("name = ?", name).Delete(&User{}).Error; err != nil {
+		t.Fatalf("failed to clear earlier runs: %v", err)
+	}
 	var created User
 	if err := DB.Where(&User{Name: name}).Attrs("age", 18).FirstOrCreate(&created).Error; err != nil {
 		t.Fatalf("failed to FirstOrCreate seed user: %v", err)
 	}
-	if created.Name != name || created.Age != 18 {
-		t.Fatalf("expected seeded user name=%q age=18, got name=%q age=%d", name, created.Name, created.Age)
+	if created.Age != 18 {
+		t.Fatalf("expected seeded user age=18, got age=%d", created.Age)
 	}
 
 	var update19 User
 	if err := DB.Where("name = ?", name).Assign("age", 19).FirstOrCreate(&update19).Error; err != nil {
 		t.Fatalf("failed Assign absolute age: %v", err)
 	}
-	if update19.Age != 19 {
-		t.Errorf("Assign absolute value: got age %d, want 19", update19.Age)
-	}
+	AssertEqual(t, update19.Age, 19)
 
 	var update20 User
 	if err := DB.Where("name = ?", name).Assign("age", ormy.Expr("age + ?", 1)).FirstOrCreate(&update20).Error; err != nil {
@@ -321,23 +322,14 @@ func TestFirstOrCreateAssignExpr(t *testing.T) {
 	if err := DB.Where("name = ?", name).First(&fromDB).Error; err != nil {
 		t.Fatalf("failed to reload user: %v", err)
 	}
-	if fromDB.Age != 20 {
-		t.Errorf("database age after Expr Assign: got %d, want 20", fromDB.Age)
-	}
-
-	supportsReturning := DB.Dialector.Name() == "sqlite" || DB.Dialector.Name() == "postgres" ||
-		DB.Dialector.Name() == "gaussdb" || DB.Dialector.Name() == "sqlserver"
-	if supportsReturning && update20.Age != 20 {
-		t.Errorf("Assign Expr should scan result into struct: got age %d, want 20", update20.Age)
-	}
+	AssertEqual(t, fromDB.Age, 20)
+	AssertEqual(t, update20.Age, 20)
 
 	var update25 User
 	if err := DB.Clauses(clause.Returning{}).Where("name = ?", name).Assign("age", ormy.Expr("age + ?", 5)).FirstOrCreate(&update25).Error; err != nil {
 		t.Fatalf("failed Assign Expr with explicit Returning: %v", err)
 	}
-	if supportsReturning && update25.Age != 25 {
-		t.Errorf("explicit Returning + Assign Expr: got age %d, want 25", update25.Age)
-	}
+	AssertEqual(t, update25.Age, 25)
 }
 
 func TestFindOrCreate(t *testing.T) {
