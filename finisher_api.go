@@ -393,7 +393,7 @@ func (db *DB) FirstOrCreate(dest interface{}, conds ...interface{}) (tx *DB) {
 		}
 
 		return tx.Create(dest)
-		} else if len(db.Statement.assigns) > 0 {
+	} else if len(db.Statement.assigns) > 0 {
 		exprs := tx.Statement.BuildCondition(db.Statement.assigns[0], db.Statement.assigns[1:]...)
 		assigns := map[string]interface{}{}
 		for i := 0; i < len(exprs); i++ {
@@ -411,19 +411,37 @@ func (db *DB) FirstOrCreate(dest interface{}, conds ...interface{}) (tx *DB) {
 			}
 		}
 
-		// Expr assigns are computed in the database; RETURNING scans the result
-		// back into dest (same approach as go-gorm/gorm#7818). Dialects without
-		// RETURNING keep the previous struct values.
-		if _, ok := tx.Statement.Clauses["RETURNING"]; !ok {
-			for _, v := range assigns {
-				if _, ok := v.(clause.Expr); ok {
-					tx = tx.Clauses(clause.Returning{})
-					break
+		// The database computes an expression's value, so read it back into dest: with RETURNING
+		// where the dialect has it, otherwise with a second query by primary key.
+		var computed []string
+		for column, value := range assigns {
+			if _, ok := value.(clause.Expression); ok {
+				if sch := result.Statement.Schema; sch != nil {
+					if field := sch.LookUpField(column); field != nil {
+						column = field.DBName // RETURNING needs the column name, Assign also takes field names
+					}
 				}
+				computed = append(computed, column)
 			}
 		}
-
-		return tx.Model(dest).Updates(assigns)
+		if len(computed) == 0 {
+			return tx.Model(dest).Updates(assigns)
+		}
+		if utils.Contains(tx.callbacks.Update().Clauses, "RETURNING") {
+			returning := clause.Returning{}
+			for _, column := range computed {
+				returning.Columns = append(returning.Columns, clause.Column{Name: column})
+			}
+			return tx.Model(dest).Clauses(returning).Updates(assigns)
+		}
+		if tx = tx.Model(dest).Updates(assigns); tx.Error == nil && tx.Statement.Schema != nil && tx.Statement.Schema.PrioritizedPrimaryField != nil {
+			// Read the row the update hit by primary key: same table, and soft-deleted rows included.
+			// shortcut: this is a second query, so a concurrent write can show up; wrap the call in a transaction for the exact value.
+			reread := db.Session(&Session{NewDB: true}).Unscoped()
+			reread.Statement.Table, reread.Statement.TableExpr = tx.Statement.Table, tx.Statement.TableExpr
+			tx.AddError(reread.Select(computed).Take(dest).Error)
+		}
+		return tx
 	}
 
 	return tx
@@ -557,6 +575,7 @@ func (db *DB) Rows() (*sql.Rows, error) {
 func (db *DB) Scan(dest interface{}) (tx *DB) {
 	config := *db.Config
 	currentLogger, newLogger := config.Logger, logger.Recorder.New()
+	newLogger.Interface = currentLogger // so the recorder applies the logger's own ParamsFilter
 	config.Logger = newLogger
 
 	tx = db.getInstance()
