@@ -393,7 +393,7 @@ func (db *DB) FirstOrCreate(dest interface{}, conds ...interface{}) (tx *DB) {
 		}
 
 		return tx.Create(dest)
-	} else if len(db.Statement.assigns) > 0 {
+		} else if len(db.Statement.assigns) > 0 {
 		exprs := tx.Statement.BuildCondition(db.Statement.assigns[0], db.Statement.assigns[1:]...)
 		assigns := map[string]interface{}{}
 		for i := 0; i < len(exprs); i++ {
@@ -407,6 +407,18 @@ func (db *DB) FirstOrCreate(dest interface{}, conds ...interface{}) (tx *DB) {
 					assigns[column] = eq.Value
 				case clause.Column:
 					assigns[column.Name] = eq.Value
+				}
+			}
+		}
+
+		// Expr assigns are computed in the database; RETURNING scans the result
+		// back into dest (same approach as go-gorm/gorm#7818). Dialects without
+		// RETURNING keep the previous struct values.
+		if _, ok := tx.Statement.Clauses["RETURNING"]; !ok {
+			for _, v := range assigns {
+				if _, ok := v.(clause.Expr); ok {
+					tx = tx.Clauses(clause.Returning{})
+					break
 				}
 			}
 		}
